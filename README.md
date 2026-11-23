@@ -8,12 +8,13 @@ to set it up, skip to [running it](#running-it).
 
 ## what it does differently
 
-on the mac, all of this keeps the audio byte-identical to plain mlx-audio with the same text, seed and temperature. i checked english, japanese and german lines before and after, on all three mac models below.
+on the mac, all of this except the repetition penalty keeps the audio byte-identical to plain mlx-audio with the same text, seed and temperature. i checked english, japanese and german lines before and after, on all three mac models below.
 
 - the text embedding table is 622 mb, and a sentence only touches a few dozen of its rows. serve.py writes the table to its own `text_table-<model>.u16` file once and reads rows from that file on demand instead of keeping it in ram.
 - mlx-audio recomputes the speaker embedding from the reference clip for every sentence. serve.py computes it once and reuses it.
 - after the first sentence, the reference audio encoders aren't needed anymore (their output is cached), so serve.py drops them.
-- qwen3-tts sometimes cuts off the last word. adding ` ^.` to the end of the text fixes most of it, and the model doesn't read it out. on my test set it took cut-off endings from 7 out of 24 lines to 1.
+- qwen3-tts sometimes cuts off the last word. adding ` ^.` to the end of the text fixes most of it, and the model doesn't read it out. on my test set it took cut-off endings from 7 out of 24 lines to 1. it also made her statements sound like she had more to say, so serve.py only adds it to questions now, where the rise at the end should stay.
+- when it clones a voice, mlx-audio forces a repetition penalty of at least 1.5 (qwen's own default is 1.05), and that cuts off the last word more often too. serve.py uses 1.2 on the mac. on 60 test takes without the ` ^.`, cut-off endings went from 5 to 1.
 - at the default temperature of 0.9, every now and then a sentence ends an octave low, like a growl. serve.py samples at 0.7 instead. over 200 takes each, that took growls from 4 to 0 on a 4090 and from 2 to 0 on the mac, with the same speed. a longer 300-take run on the 4090 still caught one at 0.7, so they're rarer, not gone. her pitch moves a little less (about 0.4 semitones of range).
 
 on a gpu, serve.py uses [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (cuda graphs), which turns the reference clip into a voice prompt once and reuses it, and streams in smaller chunks so the first audio comes out sooner. like on the mac, serve.py keeps the text table in that file instead of in vram, drops the reference audio encoders after the first sentence, and then hands the gpu memory pytorch reserved during warm-up back. on the 4090 those three keep the audio byte-identical to serve.py without them. the audio there isn't byte-identical to plain faster-qwen3-tts, it's just the same voice.
@@ -103,7 +104,7 @@ serve.py reads `settings.toml` next to it:
 
 ```
 voice = "hikari_voice.wav"
-transcript = "It was a really quiet day here. ..."
+transcript = "Not really, N'yah. ..."
 ```
 
 you can add two optional lines:

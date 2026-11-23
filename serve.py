@@ -40,7 +40,10 @@ def keep_warm():
 
 def prepare(text):
     text = re.sub(r"^\s*nya+\b[,~]?", "N'yah!", text, flags=re.IGNORECASE)
-    return re.sub(r"\bnya+\b", "N'yah", text, flags=re.IGNORECASE) + " ^."
+    text = re.sub(r"\bnya+\b", "N'yah", text, flags=re.IGNORECASE)
+    if text.rstrip().endswith("?"):
+        return text + " ^."
+    return text
 
 
 class SpeechRequest(BaseModel):
