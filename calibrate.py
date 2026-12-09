@@ -56,7 +56,7 @@ if __name__ == "__main__":
         growls, ranges = 0, []
         for number, line in enumerate(LINES, 1):
             for seed in SEEDS:
-                audio = np.concatenate([np.asarray(chunk, dtype=np.float32).reshape(-1) for chunk in serve.backend.speak(voice, serve.prepare(line), seed, temperature)])
+                audio = np.concatenate([np.asarray(chunk, dtype=np.float32).reshape(-1) for chunk in serve.backend.speak(voice, serve.prepare(line), seed, temperature, None)])
                 growl, semitones = score(pitch(audio), floor)
                 growls += growl
                 ranges.append(semitones)

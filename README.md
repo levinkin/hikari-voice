@@ -129,7 +129,7 @@ in windows powershell:
 Invoke-WebRequest http://localhost:8001/v1/audio/speech -Method Post -ContentType application/json -Body '{"input": "hi, this is my voice now."}' -OutFile out.pcm
 ```
 
-it returns raw 16-bit mono pcm at 24 khz. `seed` is optional and makes a line come out the same every time, on the mac and on the 4090. to play it (ffplay comes with ffmpeg):
+it returns raw 16-bit mono pcm at 24 khz. `seed` is optional and makes a line come out the same every time, on the mac and on the 4090. `emotion` is optional too (`happy`, `sad`, `angry` or `surprised`, 0.6b on mac only for now). it nudges her voice toward that emotion and keeps the words the same. a gpu or the 1.7b model answers 400 if you send one. to play it (ffplay comes with ffmpeg):
 
 ```
 ffplay -f s16le -ar 24000 -ac 1 out.pcm
@@ -169,6 +169,7 @@ i designed her voice with elevenlabs voice design (from a written description, n
 - [mlx-audio](https://github.com/Blaizzy/mlx-audio) (mit)
 - [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) (mit)
 - [librosa](https://github.com/librosa/librosa) (isc), for calibrate.py
+- [qwen3-tts by gabriele mastrapasqua](https://github.com/gabriele-mastrapasqua/qwen3-tts) (mit), for the emotion directions in `emotions/`
 
 the qwen3-tts model weights are apache-2.0 too. this repo doesn't include them, serve.py downloads them from hugging face on first start.
 

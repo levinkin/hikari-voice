@@ -6,6 +6,9 @@ import torch
 from faster_qwen3_tts import FasterQwen3TTS
 
 
+emotions = []
+
+
 class DiskEmbedding(torch.nn.Module):
     def __init__(self, table):
         super().__init__()
@@ -26,14 +29,14 @@ def load(model_name, voice_path, reference_text, temperature):
     qwen.talker.model.text_embedding = DiskEmbedding(np.memmap(table_path, dtype=np.int16, mode="r", shape=tuple(text_weight.shape)))
     del text_weight
     voice = (model, str(voice_path), reference_text)
-    list(speak(voice, "Hello there.", None, temperature))
+    list(speak(voice, "Hello there.", None, temperature, None))
     qwen.speaker_encoder = None
     qwen.speech_tokenizer.model.encoder = None
     torch.cuda.empty_cache()
     return voice
 
 
-def speak(voice, text, seed, temperature):
+def speak(voice, text, seed, temperature, emotion):
     model, voice_path, reference_text = voice
     if seed is not None:
         torch.manual_seed(seed)

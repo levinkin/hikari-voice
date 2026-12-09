@@ -10,6 +10,11 @@ from mlx_audio.tts.generate import load_audio
 from mlx_audio.tts.utils import load_model
 
 
+emotion_paths = sorted((Path(__file__).parent / "emotions").glob("*.bin"))
+emotions = []
+emotion_strength = 0.3
+
+
 class DiskEmbedding(nn.Module):
     def __init__(self, table):
         super().__init__()
@@ -22,11 +27,10 @@ class DiskEmbedding(nn.Module):
 
 
 def cached_speaker_embedding(self, audio, sr=24000):
-    key = (audio.size, float(audio.sum()))
-    if key not in self.speaker_cache:
-        self.speaker_cache[key] = self.original_speaker_embedding(audio, sr)
-        mx.eval(self.speaker_cache[key])
-    return self.speaker_cache[key]
+    if None not in self.speaker_embeddings:
+        self.speaker_embeddings[None] = self.original_speaker_embedding(audio, sr)
+        mx.eval(self.speaker_embeddings[None])
+    return self.speaker_embeddings[self.emotion]
 
 
 def load(model_name, voice_path, reference_text, temperature):
@@ -34,7 +38,7 @@ def load(model_name, voice_path, reference_text, temperature):
     mx.set_cache_limit(0)
     model = load_model(model_name)
     reference_audio = load_audio(str(voice_path), sample_rate=model.sample_rate)
-    model.speaker_cache = {}
+    model.speaker_embeddings = {}
     model.original_speaker_embedding = model.extract_speaker_embedding
     model.extract_speaker_embedding = types.MethodType(cached_speaker_embedding, model)
     text_weight = model.talker.model.text_embedding.weight
@@ -43,7 +47,18 @@ def load(model_name, voice_path, reference_text, temperature):
     model.talker.model.text_embedding = DiskEmbedding(np.memmap(table_path, dtype=np.uint16, mode="r", shape=text_weight.shape))
     del text_weight
     voice = (model, reference_audio, reference_text)
-    list(speak(voice, "Hello there.", None, temperature))
+    list(speak(voice, "Hello there.", None, temperature, None))
+    plain = model.speaker_embeddings[None]
+    values = np.array(plain.astype(mx.float32)).reshape(-1)
+    norm = np.linalg.norm(values)
+    for path in emotion_paths:
+        direction = np.fromfile(path, dtype=np.float32)
+        if direction.shape != values.shape:
+            continue
+        shifted = values + emotion_strength * norm * direction
+        model.speaker_embeddings[path.stem] = mx.array(shifted * norm / np.linalg.norm(shifted)).reshape(plain.shape).astype(plain.dtype)
+        mx.eval(model.speaker_embeddings[path.stem])
+        emotions.append(path.stem)
     model.speech_tokenizer.encoder_model = types.SimpleNamespace()
     model.speaker_encoder = types.SimpleNamespace()
     gc.collect()
@@ -51,8 +66,9 @@ def load(model_name, voice_path, reference_text, temperature):
     return voice
 
 
-def speak(voice, text, seed, temperature):
+def speak(voice, text, seed, temperature, emotion):
     model, reference_audio, reference_text = voice
+    model.emotion = emotion
     if seed is not None:
         mx.random.seed(seed)
     options = model._resolve_generation_options(temperature, None, None, None, 1.2)

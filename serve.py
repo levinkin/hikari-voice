@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -33,7 +33,7 @@ def keep_warm():
     while not threading.Event().wait(120):
         if lock.acquire(blocking=False):
             try:
-                list(backend.speak(voice, "Hi.", None, temperature))
+                list(backend.speak(voice, "Hi.", None, temperature, None))
             finally:
                 lock.release()
 
@@ -49,12 +49,13 @@ def prepare(text):
 class SpeechRequest(BaseModel):
     input: str
     seed: int | None = None
+    emotion: str | None = None
 
 
-def synthesize(text: str, seed: int | None, chunks: queue.Queue, stop: threading.Event):
+def synthesize(text: str, seed: int | None, emotion: str | None, chunks: queue.Queue, stop: threading.Event):
     try:
         with lock:
-            for audio in backend.speak(voice, text, seed, temperature):
+            for audio in backend.speak(voice, text, seed, temperature, emotion):
                 if stop.is_set():
                     break
                 chunks.put((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
@@ -72,9 +73,11 @@ async def stream(chunks: queue.Queue, stop: threading.Event):
 
 @app.post("/v1/audio/speech")
 async def speech(request: SpeechRequest):
+    if request.emotion is not None and request.emotion not in backend.emotions:
+        raise HTTPException(400, f"emotion {request.emotion!r} isn't one of {backend.emotions}")
     chunks = queue.Queue()
     stop = threading.Event()
-    threading.Thread(target=synthesize, args=(prepare(request.input), request.seed, chunks, stop), daemon=True).start()
+    threading.Thread(target=synthesize, args=(prepare(request.input), request.seed, request.emotion, chunks, stop), daemon=True).start()
     return StreamingResponse(stream(chunks, stop), media_type="audio/pcm")
 
 
