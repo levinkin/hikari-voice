@@ -10,7 +10,9 @@ from mlx_audio.tts.generate import load_audio
 from mlx_audio.tts.utils import load_model
 
 
-emotion_paths = sorted((Path(__file__).parent / "emotions").glob("*.bin"))
+emotions_dir = Path(__file__).parent / "emotions"
+emotion_wav_paths = sorted(emotions_dir.glob("*.wav"))
+emotion_paths = sorted(emotions_dir.glob("*.bin"))
 emotions = []
 emotion_strength = 0.3
 
@@ -27,9 +29,9 @@ class DiskEmbedding(nn.Module):
 
 
 def cached_speaker_embedding(self, audio, sr=24000):
-    if None not in self.speaker_embeddings:
-        self.speaker_embeddings[None] = self.original_speaker_embedding(audio, sr)
-        mx.eval(self.speaker_embeddings[None])
+    if self.emotion not in self.speaker_embeddings:
+        self.speaker_embeddings[self.emotion] = self.original_speaker_embedding(audio, sr)
+        mx.eval(self.speaker_embeddings[self.emotion])
     return self.speaker_embeddings[self.emotion]
 
 
@@ -38,6 +40,13 @@ def load(model_name, voice_path, reference_text, temperature):
     mx.set_cache_limit(0)
     model = load_model(model_name)
     reference_audio = load_audio(str(voice_path), sample_rate=model.sample_rate)
+    references = {None: (reference_audio, reference_text)}
+    for path in emotion_wav_paths:
+        transcript_path = path.with_suffix(".txt")
+        if not transcript_path.exists():
+            continue
+        references[path.stem] = (load_audio(str(path), sample_rate=model.sample_rate), transcript_path.read_text().strip())
+        emotions.append(path.stem)
     model.speaker_embeddings = {}
     model.original_speaker_embedding = model.extract_speaker_embedding
     model.extract_speaker_embedding = types.MethodType(cached_speaker_embedding, model)
@@ -46,12 +55,19 @@ def load(model_name, voice_path, reference_text, temperature):
         np.array(text_weight.view(mx.uint16)).tofile(table_path)
     model.talker.model.text_embedding = DiskEmbedding(np.memmap(table_path, dtype=np.uint16, mode="r", shape=text_weight.shape))
     del text_weight
-    voice = (model, reference_audio, reference_text)
+    voice = (model, references)
     list(speak(voice, "Hello there.", None, temperature, None))
+    for mood, (mood_audio, mood_text) in references.items():
+        if mood is None:
+            continue
+        model.emotion = mood
+        model._prepare_icl_generation_inputs(text="Hi.", ref_audio=mood_audio, ref_text=mood_text)
     plain = model.speaker_embeddings[None]
     values = np.array(plain.astype(mx.float32)).reshape(-1)
     norm = np.linalg.norm(values)
     for path in emotion_paths:
+        if path.stem in references:
+            continue
         direction = np.fromfile(path, dtype=np.float32)
         if direction.shape != values.shape:
             continue
@@ -67,7 +83,10 @@ def load(model_name, voice_path, reference_text, temperature):
 
 
 def speak(voice, text, seed, temperature, emotion):
-    model, reference_audio, reference_text = voice
+    model, references = voice
+    if emotion not in model.speaker_embeddings:
+        emotion = None
+    reference_audio, reference_text = references.get(emotion, references[None])
     model.emotion = emotion
     if seed is not None:
         mx.random.seed(seed)
