@@ -1,4 +1,5 @@
 import re
+import tomllib
 
 import librosa
 import numpy as np
@@ -39,11 +40,23 @@ def score(f0, floor):
 def save(temperature):
     path = serve.here / "settings.toml"
     text = path.read_bytes().decode()
-    text, found = re.subn(r"^[ \t]*temperature[ \t]*=[^\r\n]*", f"temperature = {temperature}", text, count=1, flags=re.MULTILINE)
-    if not found:
-        newline = "\r\n" if "\r\n" in text else "\n"
-        text = text + ("" if text.endswith("\n") or not text else newline) + f"temperature = {temperature}{newline}"
-    path.write_bytes(text.encode())
+    wanted = tomllib.loads(text) | {"temperature": temperature}
+    line = f"temperature = {temperature}"
+    newline = "\r\n" if "\r\n" in text else "\n"
+    candidates = []
+    for match in re.finditer(r"^[ \t]*([\"']?)temperature\1[ \t]*=[^\r\n]*", text, flags=re.MULTILINE):
+        candidates.append(text[:match.start()] + line + text[match.end():])
+    candidates.append(text + ("" if text.endswith("\n") or not text else newline) + line + newline)
+    candidates.append(line + newline + text)
+    for candidate in candidates:
+        try:
+            parsed = tomllib.loads(candidate)
+        except tomllib.TOMLDecodeError:
+            continue
+        if parsed == wanted:
+            path.write_bytes(candidate.encode())
+            return
+    raise ValueError(f"can't set top-level temperature in {path}")
 
 
 if __name__ == "__main__":
