@@ -35,6 +35,58 @@ def cached_speaker_embedding(self, audio, sr=24000):
     return self.speaker_embeddings[self.emotion]
 
 
+def cached_inputs(self, text, ref_audio, ref_text, language="auto"):
+    prefix, reference, suffix, pad, codes = self.prompts[self.emotion]
+    chat = f"<|im_start|>assistant\n{text}<|im_end|>\n<|im_start|>assistant\n"
+    ids = mx.array(self.tokenizer.encode(chat)[3:-5], dtype=mx.int32)[None, :]
+    embeddings = self.talker.get_text_embeddings()(ids)
+    combined = mx.concatenate([reference, embeddings], axis=1)
+    target = self.talker.text_projection(combined) + self.codec_pad
+    return mx.concatenate([prefix, target, suffix], axis=1), pad, pad, codes
+
+
+class DecoderPrimer:
+    def __init__(self, decoder, codes):
+        decoder.reset_streaming_state()
+        mx.eval(decoder.streaming_step(codes[:, :, -25:]))
+        self.layers = []
+        for layer in decoder._transformer_cache:
+            state = tuple(mx.contiguous(x) for x in layer.state)
+            self.layers.append((type(layer), state, layer.meta_state))
+        self.buffers = []
+        for _, module in decoder.named_modules():
+            for key in ("_buffer", "_overflow"):
+                value = getattr(module, key, None)
+                if value is not None:
+                    tail = mx.take(value, mx.array([0]), axis=0)
+                    self.buffers.append((module, key, tail))
+        mx.eval([state for _, state, _ in self.layers], [tail for _, _, tail in self.buffers])
+        decoder.reset_streaming_state()
+
+    def restore(self, decoder):
+        decoder._transformer_cache = [cls.from_state(state, meta) for cls, state, meta in self.layers]
+        for module, key, tail in self.buffers:
+            setattr(module, key, tail)
+
+
+def primed_step(self, codes):
+    if self._transformer_cache is None:
+        self.primer.restore(self)
+    return self.original_step(codes)
+
+
+def cache_prompt(model, mood, audio, transcript):
+    model.emotion = mood
+    prompt, _, pad, codes = model._prepare_icl_generation_inputs("", audio, transcript)
+    chat = f"<|im_start|>assistant\n{transcript}<|im_end|>\n"
+    ids = mx.array(model.tokenizer.encode(chat)[3:-2], dtype=mx.int32)[None, :]
+    reference = model.talker.get_text_embeddings()(ids)
+    split = prompt.shape[1] - codes.shape[2] - 2
+    prefix = prompt[:, :split - ids.shape[1]]
+    model.prompts[mood] = (prefix, reference, prompt[:, split:], pad, codes)
+    mx.eval(model.prompts[mood])
+
+
 def load(model_name, voice_path, reference_text, temperature):
     table_path = Path(__file__).parent / f"text_table-{quote(model_name, safe='')}.u16"
     mx.set_cache_limit(0)
@@ -55,13 +107,12 @@ def load(model_name, voice_path, reference_text, temperature):
         np.array(text_weight.view(mx.uint16)).tofile(table_path)
     model.talker.model.text_embedding = DiskEmbedding(np.memmap(table_path, dtype=np.uint16, mode="r", shape=text_weight.shape))
     del text_weight
-    voice = (model, references)
-    list(speak(voice, "Hello there.", None, temperature, None))
-    for mood, (mood_audio, mood_text) in references.items():
-        if mood is None:
-            continue
-        model.emotion = mood
-        model._prepare_icl_generation_inputs(text="Hi.", ref_audio=mood_audio, ref_text=mood_text)
+    codec_pad_id = model.config.talker_config.codec_pad_id
+    model.codec_pad = model.talker.get_input_embeddings()(mx.array([[codec_pad_id]]))
+    mx.eval(model.codec_pad)
+    model.prompts = {}
+    for mood, (audio, transcript) in references.items():
+        cache_prompt(model, mood, audio, transcript)
     plain = model.speaker_embeddings[None]
     values = np.array(plain.astype(mx.float32)).reshape(-1)
     norm = np.linalg.norm(values)
@@ -75,21 +126,36 @@ def load(model_name, voice_path, reference_text, temperature):
         model.speaker_embeddings[path.stem] = mx.array(shifted * norm / np.linalg.norm(shifted)).reshape(plain.shape).astype(plain.dtype)
         mx.eval(model.speaker_embeddings[path.stem])
         emotions.append(path.stem)
+        cache_prompt(model, path.stem, reference_audio, reference_text)
+    model._prepare_icl_generation_inputs = types.MethodType(cached_inputs, model)
+    model._icl_cache.clear()
+    decoder = model.speech_tokenizer.decoder.streaming_step.__self__
+    model.primers = {mood: DecoderPrimer(decoder, model.prompts[mood][-1]) for mood in references}
+    decoder.original_step = decoder.streaming_step
+    decoder.streaming_step = types.MethodType(primed_step, decoder)
     model.speech_tokenizer.encoder_model = types.SimpleNamespace()
     model.speaker_encoder = types.SimpleNamespace()
     gc.collect()
     mx.clear_cache()
-    return voice
+    mx.set_cache_limit(128 * 1024 * 1024)
+    list(speak(model, "Hello there.", None, temperature, None))
+    return model
 
 
-def speak(voice, text, seed, temperature, emotion):
-    model, references = voice
-    if emotion not in model.speaker_embeddings:
-        emotion = None
-    reference_audio, reference_text = references.get(emotion, references[None])
-    model.emotion = emotion
+def speak(model, text, seed, temperature, emotion):
+    model.emotion = emotion if emotion in model.prompts else None
+    decoder = model.speech_tokenizer.decoder.streaming_step.__self__
+    decoder.primer = model.primers.get(model.emotion, model.primers[None])
     if seed is not None:
         mx.random.seed(seed)
     options = model._resolve_generation_options(temperature, None, None, None, 1.2)
-    for result in model._generate_icl(text=text, ref_audio=reference_audio, ref_text=reference_text, stream=True, streaming_interval=0.5, **options):
-        yield np.array(result.audio)
+    try:
+        for result in model._generate_icl(
+            text=text, ref_audio=None, ref_text=None, stream=True,
+            streaming_interval=0.5, streaming_context_size=0, **options,
+        ):
+            yield np.array(result.audio)
+    finally:
+        if decoder._transformer_cache is not None:
+            decoder.reset_streaming_state()
+        mx.clear_cache()
