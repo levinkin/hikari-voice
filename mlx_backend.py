@@ -127,6 +127,9 @@ def load(model_name, voice_path, reference_text, temperature):
         mx.eval(model.speaker_embeddings[path.stem])
         emotions.append(path.stem)
         cache_prompt(model, path.stem, reference_audio, reference_text)
+    for alias, target in EMOTION_ALIASES.items():
+        if alias not in emotions and target in model.prompts:
+            emotions.append(alias)
     model._prepare_icl_generation_inputs = types.MethodType(cached_inputs, model)
     model._icl_cache.clear()
     decoder = model.speech_tokenizer.decoder.streaming_step.__self__
