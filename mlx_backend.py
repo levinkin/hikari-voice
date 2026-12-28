@@ -142,7 +142,19 @@ def load(model_name, voice_path, reference_text, temperature):
     return model
 
 
+EMOTION_ALIASES = {
+    "shy": "doubtful",
+    "bashful": "doubtful",
+    "embarrassed": "doubtful",
+    "flustered": "doubtful",
+    "tender": "sad",
+    "warm": "sad",
+}
+
+
 def speak(model, text, seed, temperature, emotion):
+    if emotion not in model.prompts and emotion in EMOTION_ALIASES:
+        emotion = EMOTION_ALIASES[emotion]
     model.emotion = emotion if emotion in model.prompts else None
     decoder = model.speech_tokenizer.decoder.streaming_step.__self__
     decoder.primer = model.primers.get(model.emotion, model.primers[None])

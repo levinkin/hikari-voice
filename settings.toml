@@ -1,2 +1,3 @@
+model = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"
 voice = "hikari_voice.wav"
 transcript = "Hewwo! I'm right here and ready whenever you are. Do you want some music while you work? I asked Hermes to check your calendar, and your afternoon is completely open. Oki, tell me what you need and I'll take care of it right away."
