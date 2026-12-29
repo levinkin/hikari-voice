@@ -25,6 +25,8 @@ else:
     import torch_backend as backend
 model_name = settings.get("model", "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit" if apple else "Qwen/Qwen3-TTS-12Hz-0.6B-Base")
 temperature = settings.get("temperature", 0.7)
+steps = settings.get("steps", 20)
+is_omnivoice = "omnivoice" in model_name.lower()
 lock = threading.Lock()
 app = FastAPI()
 
@@ -48,7 +50,7 @@ def prepare(text):
     text = re.sub(r"\b(d)-don['’]t\b", r"\1uh, don't", text, flags=re.IGNORECASE)
     text = re.sub(r"\b(s)-stop\b", r"\1ss-stop", text, flags=re.IGNORECASE)
     text = re.sub(r"\b(b)-but\b", r"\1uh, but", text, flags=re.IGNORECASE)
-    if text.rstrip().endswith("?"):
+    if not is_omnivoice and text.rstrip().endswith("?"):
         return text + " ^."
     return text
 
@@ -89,6 +91,9 @@ async def speech(request: SpeechRequest):
 
 
 if __name__ == "__main__":
-    voice = backend.load(model_name, here / settings["voice"], settings["transcript"], temperature)
+    if apple:
+        voice = backend.load(model_name, here / settings["voice"], settings["transcript"], temperature, steps)
+    else:
+        voice = backend.load(model_name, here / settings["voice"], settings["transcript"], temperature)
     threading.Thread(target=keep_warm, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=8001)
