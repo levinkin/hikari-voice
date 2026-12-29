@@ -1,3 +1,4 @@
+import ipaddress
 import platform
 import queue
 import re
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -28,6 +29,7 @@ temperature = settings.get("temperature", 0.7)
 steps = settings.get("steps", 20)
 is_omnivoice = "omnivoice" in model_name.lower()
 lock = threading.Lock()
+tailscale_net = ipaddress.ip_network("100.64.0.0/10")
 app = FastAPI()
 
 
@@ -81,7 +83,14 @@ async def stream(chunks: queue.Queue, stop: threading.Event):
 
 
 @app.post("/v1/audio/speech")
-async def speech(request: SpeechRequest):
+async def speech(request: SpeechRequest, raw: Request):
+    host = raw.client.host if raw.client else ""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        raise HTTPException(403, "local network only")
+    if raw.headers.get("cf-connecting-ip") or not (addr.is_loopback or addr.is_private or addr in tailscale_net):
+        raise HTTPException(403, "local network only")
     if request.emotion is not None and request.emotion not in backend.emotions:
         raise HTTPException(400, f"emotion {request.emotion!r} isn't one of {backend.emotions}")
     chunks = queue.Queue()
@@ -96,4 +105,4 @@ if __name__ == "__main__":
     else:
         voice = backend.load(model_name, here / settings["voice"], settings["transcript"], temperature)
     threading.Thread(target=keep_warm, daemon=True).start()
-    uvicorn.run(app, host="127.0.0.1", port=8001)
+    uvicorn.run(app, host="0.0.0.0", port=8001)
