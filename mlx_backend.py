@@ -1,6 +1,7 @@
 import gc
 import re
 import types
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
@@ -8,6 +9,7 @@ import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 from mlx_audio.tts.generate import load_audio
+from mlx_audio.tts.models.omnivoice.duration import RuleDurationEstimator
 from mlx_audio.tts.models.omnivoice.utils import create_voice_clone_prompt
 from mlx_audio.tts.utils import load_model
 
@@ -41,8 +43,44 @@ OMNI_TAG_RE = re.compile(
     r"surprise-yo|dissatisfaction-hnn)\]"
 )
 LAUGH_PREFIX_RE = re.compile(r"^\s*(?:he(?:he)+|ha(?:ha)+)[,!.~…\s]*", re.IGNORECASE)
-STARTLE_PREFIX_RE = re.compile(r"^\s*(?:hyah+|hi-yah|ow+|eep|ahh?)[!,.~\s]", re.IGNORECASE)
-SOFT_PREFIX_RE = re.compile(r"^\s*(?:[a-z]-|ah+|hey|wait|wa-wait|mmm+|no+|stop|don't|please|not\b)", re.IGNORECASE)
+duration_estimator = RuleDurationEstimator()
+
+
+@dataclass(frozen=True)
+class OmniProfile:
+    reference: str | None
+    pace: float = 1.0
+    guidance: float = 2.0
+    temperature: float = 0.0
+    instruct: str = "None"
+
+
+gentle_reference = "sad"
+omni_profiles = {
+    None: OmniProfile(None),
+    "happy": OmniProfile("laughing", 1.03, temperature=0.25),
+    "laughing": OmniProfile("laughing", temperature=0.25),
+    "surprised": OmniProfile("flustered", 1.0, 1.6),
+    "startled": OmniProfile("doubtful", 1.0, 1.6),
+    "pain": OmniProfile("flustered", temperature=0.25),
+    "flustered": OmniProfile("flustered", 1.12, 2.5),
+    "embarrassed": OmniProfile("flustered", 1.08, temperature=0.25),
+    "shy": OmniProfile(gentle_reference, 1.06, temperature=0.25),
+    "bashful": OmniProfile("flustered", 1.08),
+    "tease": OmniProfile("laughing", 1.02),
+    "warm": OmniProfile(gentle_reference, 1.03),
+    "tender": OmniProfile(gentle_reference, 1.10),
+    "loving": OmniProfile(gentle_reference, 1.11, 2.5),
+    "intimate": OmniProfile(gentle_reference, 1.14, temperature=0.25),
+    "whisper": OmniProfile(gentle_reference, 1.12, instruct="whisper"),
+    "sad": OmniProfile("doubtful", 1.12, temperature=0.25),
+    "doubtful": OmniProfile("doubtful", 1.07, temperature=0.25),
+    "angry": OmniProfile("flustered", 1.04, temperature=0.25),
+    "neutral": OmniProfile("happy"),
+    "calm": OmniProfile("happy", 1.08),
+    "relaxed": OmniProfile("happy", 1.06, temperature=0.25),
+    "callout": OmniProfile("laughing", 1.02, 1.6),
+}
 
 
 class DiskEmbedding(nn.Module):
@@ -116,17 +154,53 @@ def cache_prompt(model, mood, audio, transcript):
 
 
 def style_omni_text(text, emotion):
+    text = text.strip()
+    if text and text[-1].isalnum():
+        text += "."
     if OMNI_TAG_RE.search(text):
         return text
-    if LAUGH_PREFIX_RE.match(text):
-        rest = LAUGH_PREFIX_RE.sub("", text, count=1).strip()
-        if rest:
-            return f"[laughter] {rest}"
-    if emotion in ("surprised", "startled", "pain") or STARTLE_PREFIX_RE.match(text):
-        return f"[surprise-ah] {text}"
-    if emotion in ("whisper", "tease", "flustered", "embarrassed") and SOFT_PREFIX_RE.match(text):
-        return f"[sigh] {text}"
+    rest = LAUGH_PREFIX_RE.sub("", text, count=1).strip()
+    if rest and rest != text:
+        return f"[laughter] {rest}"
+    if emotion == "laughing" and text.endswith("!"):
+        return f"{text} [laughter]"
+    if emotion in ("surprised", "startled") and re.match(r"^(really|how|you did)\b", text, re.I):
+        return f"[surprise-oh] {text}"
+    if emotion == "doubtful" and re.match(r"^(are you|really|is that)\b", text, re.I):
+        return f"[question-oh] {text}"
+    if emotion == "angry" and re.match(r"^(hey|no)\b", text, re.I):
+        return f"[dissatisfaction-hnn] {text}"
+    if emotion in ("shy", "bashful", "flustered", "embarrassed"):
+        return re.sub(r"^(i was hoping|i thought|well|wait|hey|please|but),?\s+", r"\1... ", text, flags=re.I)
+    if emotion in ("intimate", "loving", "whisper", "sad"):
+        return text.replace(", ", "... ", 1)
+    if emotion == "happy" and text.count("!") > 1:
+        return text.replace("!", ".", 1)
     return text
+
+
+def omni_duration(text, profile):
+    spoken = OMNI_TAG_RE.sub(" ", text).strip()
+    tokens = duration_estimator.estimate_duration(spoken, "Nice to meet you.", 25)
+    seconds = max(tokens * 1.15 / 25, len(spoken.split()) * 0.31)
+    for tag in OMNI_TAG_RE.findall(text):
+        seconds += 0.65 if tag in ("sigh", "laughter") else 0.42
+    return max(0.4, seconds * profile.pace + 0.20)
+
+
+def finish_omni_audio(audio):
+    peak = np.max(np.abs(audio))
+    if peak > 0.97:
+        audio = audio * (0.97 / peak)
+    power = np.mean(audio.reshape(-1, 240) ** 2, axis=1)
+    active = np.flatnonzero(power > max(1e-6, power.max() * 10 ** (-38 / 10)))
+    if active.size:
+        end = (active[-1] + 1) * 240
+        audio = audio[:end + 5520].copy()
+        audio[-120:] *= np.linspace(1, 0, 120)
+        if len(audio) < end + 2400:
+            audio = np.pad(audio, (0, end + 2400 - len(audio)))
+    return audio
 
 
 def load(model_name, voice_path, reference_text, temperature, steps=20):
@@ -148,8 +222,8 @@ def load(model_name, voice_path, reference_text, temperature, steps=20):
             mx.eval(tokens)
             model.ref_prompts[path.stem] = (tokens, transcript_path.read_text().strip())
             emotions.append(path.stem)
-        for alias, target in EMOTION_ALIASES.items():
-            if alias not in emotions and target in model.ref_prompts:
+        for alias, profile in omni_profiles.items():
+            if alias and alias not in emotions and profile.reference in model.ref_prompts:
                 emotions.append(alias)
         gc.collect()
         mx.clear_cache()
@@ -215,24 +289,29 @@ def load(model_name, voice_path, reference_text, temperature, steps=20):
 
 def speak(model, text, seed, temperature, emotion):
     if getattr(model, "backend_kind", "qwen") == "omnivoice":
-        key = emotion
-        if key not in model.ref_prompts and key in EMOTION_ALIASES:
-            key = EMOTION_ALIASES[key]
-        ref_tokens, ref_text = model.ref_prompts.get(key, model.ref_prompts[None])
+        profile = omni_profiles.get(emotion) or OmniProfile(emotion)
+        ref_tokens, ref_text = model.ref_prompts.get(profile.reference, model.ref_prompts[None])
         if seed is not None:
             mx.random.seed(seed)
         styled = style_omni_text(text, emotion)
-        instruct = "whisper" if emotion == "whisper" else "None"
+        duration = omni_duration(styled, profile)
         try:
-            for result in model.generate(
-                text=styled,
-                ref_tokens=ref_tokens,
-                ref_text=ref_text,
-                instruct=instruct,
-                lang_code="en",
-                num_steps=model.num_steps,
-            ):
-                yield np.asarray(result.audio, dtype=np.float32).reshape(-1)
+            for budget in (duration, duration + 0.48):
+                result = next(model.generate(
+                    text=styled,
+                    ref_tokens=ref_tokens,
+                    ref_text=ref_text,
+                    instruct=profile.instruct,
+                    lang_code="en",
+                    num_steps=model.num_steps,
+                    guidance_scale=profile.guidance,
+                    class_temperature=profile.temperature,
+                    duration_s=budget,
+                ))
+                audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
+                if np.mean(audio[-240:] ** 2) < 0.0004:
+                    break
+            yield finish_omni_audio(audio)
         finally:
             mx.clear_cache()
         return

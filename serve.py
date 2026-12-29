@@ -47,12 +47,15 @@ def prepare(text):
     text = re.sub(r"\bnya+\b", "N'yah", text, flags=re.IGNORECASE)
     text = re.sub(r"\b(y)us\b", r"\1ess", text, flags=re.IGNORECASE)
     text = re.sub(r"\b(h)yah+\b", r"\1i-yah", text, flags=re.IGNORECASE)
+    if is_omnivoice:
+        stutter = r"\b(?=[a-z]-(?:wait|hey|don['’]t|stop|but)\b)([a-z])-\1"
+        return re.sub(stutter, r"\1", text, flags=re.IGNORECASE)
     text = re.sub(r"\b(w)-wait\b", r"\1a-wait", text, flags=re.IGNORECASE)
     text = re.sub(r"\b(h)-hey\b", r"\1e-hey", text, flags=re.IGNORECASE)
     text = re.sub(r"\b(d)-don['’]t\b", r"\1uh, don't", text, flags=re.IGNORECASE)
     text = re.sub(r"\b(s)-stop\b", r"\1ss-stop", text, flags=re.IGNORECASE)
     text = re.sub(r"\b(b)-but\b", r"\1uh, but", text, flags=re.IGNORECASE)
-    if not is_omnivoice and text.rstrip().endswith("?"):
+    if text.rstrip().endswith("?"):
         return text + " ^."
     return text
 
