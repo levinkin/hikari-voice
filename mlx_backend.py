@@ -42,7 +42,7 @@ OMNI_TAG_RE = re.compile(
 )
 LAUGH_PREFIX_RE = re.compile(r"^\s*(?:he(?:he)+|ha(?:ha)+)[,!.~…\s]*", re.IGNORECASE)
 STARTLE_PREFIX_RE = re.compile(r"^\s*(?:hyah+|hi-yah|ow+|eep|ahh?)[!,.~\s]", re.IGNORECASE)
-SOFT_PREFIX_RE = re.compile(r"^\s*(?:ah+|hey|wait|wa-wait|mmm+|h-hey|w-wait)[.,…\s]", re.IGNORECASE)
+SOFT_PREFIX_RE = re.compile(r"^\s*(?:[a-z]-|ah+|hey|wait|wa-wait|mmm+|no+|stop|don't|please|not\b)", re.IGNORECASE)
 
 
 class DiskEmbedding(nn.Module):
@@ -222,12 +222,13 @@ def speak(model, text, seed, temperature, emotion):
         if seed is not None:
             mx.random.seed(seed)
         styled = style_omni_text(text, emotion)
+        instruct = "whisper" if emotion == "whisper" else "None"
         try:
             for result in model.generate(
                 text=styled,
                 ref_tokens=ref_tokens,
                 ref_text=ref_text,
-                instruct="None",
+                instruct=instruct,
                 lang_code="en",
                 num_steps=model.num_steps,
             ):
