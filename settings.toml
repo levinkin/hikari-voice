@@ -1,4 +1,4 @@
-model = "mlx-community/OmniVoice-bf16"
-voice = "emotions/happy.wav"
-transcript = "Hey, I finished everything for you. Come look when you're ready, okay?"
-steps = 20
+model = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"
+voice = "emotions/neutral.wav"
+transcript = "I think we fixed the tricky part already, the rest is straightforward."
+temperature = 0.7

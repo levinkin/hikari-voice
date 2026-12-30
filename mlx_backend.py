@@ -19,22 +19,22 @@ emotions = []
 emotion_strength = 0.3
 
 EMOTION_ALIASES = {
-    "neutral": "happy",
-    "calm": "happy",
-    "relaxed": "happy",
+    "calm": "neutral",
+    "relaxed": "warm",
     "callout": "happy",
     "angry": "doubtful",
-    "shy": "doubtful",
-    "bashful": "doubtful",
-    "embarrassed": "doubtful",
+    "pouting": "doubtful",
+    "bashful": "shy",
+    "embarrassed": "shy",
     "tease": "flustered",
-    "tender": "laughing",
-    "warm": "laughing",
-    "loving": "laughing",
-    "intimate": "laughing",
-    "whisper": "sad",
+    "intimate": "flustered",
+    "tender": "warm",
+    "loving": "warm",
+    "cozy": "sleepy",
     "startled": "surprised",
     "pain": "surprised",
+    "shocked": "surprised",
+    "crying": "sad",
 }
 
 OMNI_TAG_RE = re.compile(
@@ -282,7 +282,7 @@ def load(model_name, voice_path, reference_text, temperature, steps=20):
     model.speaker_encoder = types.SimpleNamespace()
     gc.collect()
     mx.clear_cache()
-    mx.set_cache_limit(128 * 1024 * 1024)
+    mx.set_cache_limit(4 * 1024 * 1024 * 1024)
     list(speak(model, "Hello there.", None, temperature, None))
     return model
 
@@ -319,6 +319,10 @@ def speak(model, text, seed, temperature, emotion):
     if emotion not in model.prompts and emotion in EMOTION_ALIASES:
         emotion = EMOTION_ALIASES[emotion]
     model.emotion = emotion if emotion in model.prompts else None
+    if model.emotion == "surprised":
+        stripped = re.sub(r"^\s*ah+[,!.…\s]+", "", text, flags=re.IGNORECASE).strip()
+        if stripped:
+            text = stripped
     decoder = model.speech_tokenizer.decoder.streaming_step.__self__
     decoder.primer = model.primers.get(model.emotion, model.primers[None])
     if seed is not None:
